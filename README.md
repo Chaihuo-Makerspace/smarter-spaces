@@ -1,109 +1,124 @@
 # Smarter Spaces
 
-A Git + Markdown + AI Agent template for building, deploying, and maintaining any smart physical space (room, lab, studio, boat, or vehicle), paired with [`solution-cli`](https://www.npmjs.com/package/@seeed-studio/solution-cli).
+A Git + Markdown + AI Agent template for building and running any smart physical space (room, studio, lab, boat, or vehicle), paired with [`solution-cli`](https://www.npmjs.com/package/@seeed-studio/solution-cli).
 
-用 Git、Markdown、只读采集脚本和 AI Agent 管理任意物理空间里的硬件与智能方案。无论你的空间是一间房、工作室、创客空间、一艘船还是一辆车，都可以从这个模板起步，不用把硬件拓扑和方案写死。
+把房间、工作室、创客空间、船或车改聪明时，硬件和程序装多了一定会遇到几个老问题：过两个月忘了哪台机器跑了什么、怎么装的、哪台接着机械臂不能乱重启；换个人接手又得从头摸一遍。
 
-实际运行中的参考案例见柴火基地车 0 号：[mcv.chaihuo.org](https://mcv.chaihuo.org)。
+这个模板仓把我们在柴火基地车 0 号（[mcv.chaihuo.org](https://mcv.chaihuo.org)）上跑顺的做法抽了出来：用 Git 管每台设备的真实状态，把硬件选型和方案部署交给 `solution-cli`，日常建档、装服务、查故障和交接直接跟 AI Agent 对话完成。
 
-## 这个模板管什么，不管什么
+## 平时怎么跟 AI Agent 聊
 
-物理空间里的设备一多，最容易失控的是三件事：不知道某台机器上到底装了什么、AI 上机排查时把不该动的服务或机械臂触发了、换一个人维护就得从头摸一遍。
+建好你自己的仓库并装好 `solution-cli` 后，不需要背命令行参数，在仓库里直接跟 Agent 说人话就行（Claude Code、Codex、Antigravity、OpenClaw 等支持 `AGENTS.md` 的 Agent 都通用）。
 
-本仓把职责切开，各自只管一件事：
+### 1. 刚开始规划，不知道买什么、装什么
 
-- 本仓（空间底座）：记录你这个空间的设备现状（`devices/`）、上机与组网规则（`ops/`）、排障与交接记录（`log/`），并提供只读事实采集和校验脚本（`scripts/`）。
-- `solution-cli`（硬件与方案库）：负责查硬件规格、电源与配件清单、搜索和部署现成方案、查询芯片与边缘设备已知坑。本仓不复制方案目录，由 `AGENTS.md` 引导 AI Agent 按需调用 `solution-cli`。
+> 「我有一间 20 平的工作室，手里有一台 Jetson Orin NX，想加上语音对话和 Home Assistant 灯光控制。帮我查一下还差什么电源和配件，有哪些现成方案能直接装？」
 
-## 快速开始
+Agent 会调 `solution-cli` 查官方硬件规格、包装里带没带电源、有哪些能直接装的方案，给你列清单和方案对比，不会自己瞎编参数。
 
-### 1. 用模板新建自己的空间仓库
+### 2. 新机器通电连上网，登记进仓库
 
-点击 GitHub 右上角的 **Use this template**，创建属于你自己的仓库（建议设为 Private，方便记录内网 IP 和维护细节，但仍不要提交任何密码和密钥）。
+> 「刚把 `studio-j40` 接进局域网，IP 是 192.168.1.20，用户名 ubuntu。帮我建档，只读拉一遍系统、磁盘和正在跑的服务写进 `devices/`。」
 
-克隆到本地后，先填写根目录 [`AGENTS.md`](AGENTS.md) 里的「本空间约定」（空间名称、节点 ID 前缀、供电模式、维护人）。
+Agent 会按 `devices/_template.md` 建好 `devices/studio-j40.md`，运行 `scripts/collect.py` 只读拉取硬件、容器和服务信息，写回文件并跑 `scripts/validate.py` 校验格式。
 
-### 2. 为 AI Agent 安装 `solution-cli`
+### 3. 装一个新方案
 
-按你使用的 Agent 宿主安装（支持 `claude`、`codex`、`antigravity`、`workbuddy`、`codebuddy`）：
+> 「把 Home Assistant 本地语音中枢装到 `studio-j40` 上，先预检一下磁盘和端口有没有冲突，别直接动。」
+
+Agent 会先读设备文件核对资源和已有端口，跑 `solution-cli deploy <id> --check` 给你看预检结果，等你确认再部署。装完测通功能后，再把新服务写回 `devices/studio-j40.md` 和 `devices/INDEX.md`。
+
+### 4. 现场出问题，安全排障
+
+> 「机械臂从臂连不上了，帮我看看日志，先别让它动。」
+
+Agent 会先读 `devices/INDEX.md` 找到对应设备，看到 `motion: true` 标记就只查日志、串口和 `solution-cli` 里的芯片已知坑，不会去碰电机控制接口，也不会擅自重启带机械动作的服务。
+
+### 5. 换人接手或出差交接
+
+> 「下周换同事来管这间工作室，帮我把现在没解决的问题、哪台能远程重启、哪台必须现场确认，整理一份交接。」
+
+Agent 会直接读 `devices/*.md` 和 `log/*.md`，把当前故障、安全注意事项和未完待办一次列出来。
+
+## 参考案例与现成方案
+
+具体装什么服务按你自己的空间决定，方案代码留在 `solution-cli` 或各自仓库里，不在本仓复制。
+
+### 实际跑在路上的参考空间
+
+[柴火基地车 0 号（mcv.chaihuo.org）](https://mcv.chaihuo.org) 是一辆移动 AI 实验室，车上跑着 IoT 网关、本地大模型、机械臂示教、语音机器人等 6 台边缘设备，本仓的结构和脚本就是从这台车上抽出来的。
+
+### `solution-cli` 里的现成方案举例
+
+下面这些方案可以直接让 Agent 通过 `solution-cli` 查询硬件清单、预检并部署：
+
+- `home-assistant-local-voice-hub`：Home Assistant 本地语音中枢，把 Zigbee / HomeKit 设备接进本地管家，语音识别与合成跑在本地主机
+- `smart-home-control-panel`：全屋智能交互屏幕（墨水屏或彩屏），直连本地 Home Assistant，断网也能用
+- `conversational-voice-ai-rd`：可打断的语音对话终端，本地听和说，对话模型接云端或本地主机
+- `retail_voice`：会议与现场语音转写后台，支持麦克风阵列或随身拾音设备
+- `recamera-sheep-counter-lora`：离网视觉与 LoRa / Meshtastic 回传方案，适合没 WiFi 的船、车、农庄和野外点位
+
+### 开源实机演示（将陆续接进 `solution-cli`）
+
+- [Online-Voice-Assistant](https://github.com/Love4yzp/Online-Voice-Assistant)：Reachy Mini 无线版语音对话与声音互动，带唤醒词、Web 调试台和动作编排
+- [rebot-b601-102-record-demo](https://github.com/Love4yzp/rebot-b601-102-record-demo)：7 轴机械臂主从示教、动作录制、循环回放与急停锁定的 Web 控制台
+
+## 5 分钟用起来
+
+### 1. 复制模板建自己的仓库
+
+点 GitHub 右上角 **Use this template**，建一个属于你自己的仓库。建议选 Private，这样内网 IP 和现场细节可以放心记，但密码、API Key 和 SSH 私钥仍然不要放进仓库。
+
+### 2. 给你的 AI Agent 装上 `solution-cli`
+
+按你用的 Agent 宿主装好技能和命令行工具（支持 `claude`、`codex`、`antigravity`、`workbuddy`、`codebuddy`）：
 
 ```bash
 npx -y --registry=https://registry.npmjs.org/ @seeed-studio/solution-cli@latest install --agent <your-agent-id> -y
 ```
 
-无 Node.js 环境时可直接用独立安装脚本（Linux / macOS）：
+本机没有 Node.js 时，可以用独立安装脚本（Linux / macOS）：
 
 ```bash
 curl --compressed -fsSL https://sensecraft-statics.seeed.cc/solution-app/engine/install.sh | sh -s -- --with-content
 ```
 
-### 3. 登记第一台设备并采集现状
+### 3. 打开仓库，直接让 Agent 帮你初始化
 
-复制 `devices/_template.md` 为 `devices/<节点ID>.md`（如 `devices/room-hub.md`、`devices/boat-pi.md`），填入 SSH 用户名和 IP，然后在 `devices/INDEX.md` 补一行索引。
+克隆你的新仓库后，让 Agent 读 `AGENTS.md`，直接告诉它你的空间是什么（房间、工作室、船、车）、怎么供电、第一台机器怎么连。
 
-运行只读采集脚本，把设备上的硬件、系统、容器、服务和端口事实拉到本地临时目录，用来核对并补齐设备文档：
+Agent 会帮你填好 `AGENTS.md`、从 `devices/_template.md` 建出第一张设备卡，并运行只读采集和校验脚本：
 
 ```bash
+# 只读拉取设备上的硬件、系统、容器、服务信息（结果写进系统临时目录，不进 Git）
 uv run scripts/collect.py
-```
 
-没有 `uv` 且本机已装 `pyyaml` 时，可以直接运行 `python3 scripts/collect.py`。脚本默认只读，不读取环境变量、密码和容器 `Config.Env`，采集结果写在系统临时目录，不进 Git。
-
-### 4. 让 AI Agent 按需装方案并写回现状
-
-直接告诉你的 AI Agent 你想在这个空间里加什么能力，它会先查 `solution-cli` 确认硬件和配件，再走部署前检查与安装，最后把结果回写到 `devices/<节点ID>.md` 并校验：
-
-```bash
-# 搜索可部署方案
-solution-cli hub search "home assistant" --locale zh --limit 5 --json
-
-# 查看硬件规格、接口与包装清单
-solution-cli product search "reComputer J4012" --section all --json
-
-# 部署前检查与执行
-solution-cli deploy <solution-id> --check
-```
-
-提交前运行校验脚本，确认 YAML 格式、必填字段和跨文件引用没有问题：
-
-```bash
+# 校验 devices/ 和 log/ 里的字段格式和交叉引用
 uv run scripts/validate.py
 ```
 
-## 常见能力参考（通过 `solution-cli` 获取）
+本机没装 `uv` 但装了 `pyyaml` 时，把 `uv run` 换成 `python3` 一样能跑。
 
-不预设你的空间必须装哪些服务。你可以按场景直接向 `solution-cli` 查询和组合：
-
-| 想要的能力 | 在 `solution-cli` 里查什么 | 常见载体 |
-|---|---|---|
-| 传感采集、智能家居、MQTT 联动 | `solution-cli hub search "mqtt"` / `"home assistant"` | 边缘网关、树莓派、IoT 控制器 |
-| 本地或在线语音交互 | `solution-cli hub search "voice"` | 边缘计算盒、桌面机器人、麦克风阵列 |
-| 边缘视觉识别与安防 | `solution-cli hub search "vision"` / `"camera"` | AI 相机、Jetson、RK3588、Hailo |
-| 机械臂与机器人互动 | `solution-cli hub search "robot"` | 机械臂主机、机器人本体（在设备卡标 `motion: true`） |
-| 离线大模型推理 | `solution-cli hub search "llm"` | 高算力边缘主机 |
-
-如果你有自己维护的开源应用或脚本（如自定义语音助手、机械臂录制演示等），也可以作为 `compose` 或 `daemon` 登记在对应设备的 `apps` 下，和 `solution-cli` 装的应用统一管理。
-
-## 目录结构
+## 仓库里有什么
 
 ```text
 .
-├── AGENTS.md               # AI Agent 顶层契约：路由、安全底线、solution-cli 分工、Git 协同
+├── AGENTS.md               # 给 AI Agent 的说明书：怎么配合对话、何时调 solution-cli、安全红线
 ├── devices/
-│   ├── AGENTS.md           # 设备卡读取、更新规范，install/kind/expect 字段定义
-│   ├── INDEX.md            # 本空间网络概况、设备清单、按用户说法路由表
-│   ├── ROUTES-TEST.md      # 改完索引后的 Agent 只读回归测试问法
-│   └── _template.md        # 单台设备档案模板（YAML frontmatter + 正文）
+│   ├── AGENTS.md           # 设备卡怎么读、怎么改，以及 install / kind / expect 字段说明
+│   ├── INDEX.md            # 本空间网络概况、设备清单，和大家平时怎么称呼各应用的路由表
+│   ├── ROUTES-TEST.md      # 改完索引后测 Agent 能不能找对地方的回归问法
+│   └── _template.md        # 单台设备档案模板
 ├── ops/
-│   ├── AGENTS.md           # SSH 上机纪律、只读排查、安全重启、经 solution-cli 安装新应用
-│   └── network.md          # 覆层网络与局域网排查手册（NetBird / Tailscale / 跳板机）
+│   ├── AGENTS.md           # solution-cli 常用命令、SSH 上机纪律、安全排查与安装流程
+│   └── network.md          # 局域网与 NetBird / Tailscale 覆层网络的入网和断连排查手册
 ├── log/
-│   ├── AGENTS.md           # 现场事件、排障结论与交接记录规范
+│   ├── AGENTS.md           # 排障过程、现场结论和交接待办怎么记
 │   └── _template.md        # 单条事件记录模板
 └── scripts/
-    ├── collect.py          # 并行只读 SSH 采集入口
-    ├── remote-facts.py     # 远端只读采集脚本（不触碰凭据与环境变量）
-    └── validate.py         # 离线校验 devices/ 与 log/ 的结构与引用完整性
+    ├── collect.py          # 并行只读 SSH 采集脚本
+    ├── remote-facts.py     # 传到远端跑的只读探针（不碰环境变量、密码和容器 Config.Env）
+    └── validate.py         # 提交前跑的离线校验脚本
 ```
 
 ## 许可
