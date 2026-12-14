@@ -40,13 +40,28 @@ Agent 会先读 `devices/INDEX.md` 找到对应设备，看到 `motion: true` �
 
 Agent 会直接读 `devices/*.md` 和 `log/*.md`，把当前故障、安全注意事项和未完待办一次列出来。
 
+## 常见硬件怎么选（按角色参考）
+
+不要求照单全买，也不绑定特定硬件。一间小房间从一台树莓派或迷你主机起步就够；下面列的是我们在基地车 0 号和常见智能空间里实际用过的设备，方便你按场景对号入座：
+
+| 空间里要干的活 | 参考设备举例 | 常见跑什么 |
+|---|---|---|
+| IoT 网关与日常中枢 | `reComputer R1025`（CM4）、`reComputer Industrial R2045`（CM5 + Hailo-8），或任意树莓派 / 迷你主机 | Home Assistant、MQTT、传感器桥接、跳板机 |
+| 边缘 AI 与本地大模型 | `reComputer Robotics J5012`（Jetson AGX Orin）、`reComputer J40`（Orin NX）、`reComputer RK3588 / RK3576` | Ollama 本地大模型、离线语音、多路视觉推理 |
+| AI 摄像头与视觉感知 | `reCamera 2002`（独立一体化 AI 相机，板载 NPU），或普通 USB / RTSP 摄像头接算力主机 | 人员/目标识别、安防告警、离网计数 |
+| 交互屏与语音前端 | `reTerminal DM`（工业触控屏）、`reTerminal E1003`（墨水屏）、`SenseCAP Indicator`、`reSpeaker XVF3800`、`SenseCAP Watcher` | 墙面控制面板、现场控制台、远场语音唤醒与对话 |
+| 离网通信与环境传感 | `SenseCAP T1000-E`、`XIAO Meshtastic Kit`、各类 Zigbee / WiFi 传感器 | 船、车、农庄等无 WiFi 场景的定位、传感与告警回传 |
+| 机器人与机械臂 | `Reachy Mini Wireless`、`reBot Arm B601-DM`（可配 `reBot Arm 102` 示教主臂） | 桌面语音互动、机械臂示教录制与回放（设备卡标 `motion: true`） |
+
+这里只列常见型号帮你定位。具体接口、包装里带不带电源适配器和必配线缆，直接问 AI Agent，让它调 `solution-cli` 查最新官方数据，不在这里维护静态规格表。
+
 ## 参考案例与现成方案
 
 具体装什么服务按你自己的空间决定，方案代码留在 `solution-cli` 或各自仓库里，不在本仓复制。
 
 ### 实际跑在路上的参考空间
 
-[柴火基地车 0 号（mcv.chaihuo.org）](https://mcv.chaihuo.org) 是一辆移动 AI 实验室，车上跑着 IoT 网关、本地大模型、机械臂示教、语音机器人等 6 台边缘设备，本仓的结构和脚本就是从这台车上抽出来的。
+[柴火基地车 0 号（mcv.chaihuo.org）](https://mcv.chaihuo.org) 是一辆移动 AI 实验室，车上实际装了 `reComputer R1025`、`reComputer Industrial R2045`、`reComputer Robotics J5012`、`Jetson Orin NX`、`reTerminal DM` 和 `Reachy Mini Wireless` 共 6 台边缘设备，本仓的结构和脚本就是从这台车上抽出来的。
 
 ### `solution-cli` 里的现成方案举例
 
