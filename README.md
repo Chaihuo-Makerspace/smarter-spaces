@@ -22,7 +22,7 @@ A Git + Markdown + AI Agent template for building and running any smart physical
 ## 参考实例与方案
 
 - 实跑空间：[柴火基地车 0 号（mcv.chaihuo.org）](https://mcv.chaihuo.org)，车上实际装了 `reComputer R1025`、`reComputer Industrial R2045`、`reComputer Robotics J5012`、`Jetson Orin NX`、`reTerminal DM` 和 `Reachy Mini Wireless` 共 6 台边缘设备。
-- `solution-cli` 现成方案举例：`home-assistant-local-voice-hub`（全屋本地语音中枢）、`smart-home-control-panel`（墨水屏/彩屏控制面板）、`conversational-voice-ai-rd`（可打断语音对话终端）、`retail_voice`（现场语音转写）、`recamera-sheep-counter-lora`（离网视觉 + LoRa 回传）。
+- `solution-cli` 现成方案举例：`home-assistant-local-voice-hub`（全屋本地语音中枢）、`conversational_voice_ai`（可打断语音对话终端）、`retail_voice`（现场语音转写）、`recamera_sheep_counter_lora`（离网视觉 + LoRa 回传）、`reterminal_e1003_ha`（墨水屏控制面板，本地内置方案）。注：`hub search` 的场景检索 ID 多为连字符，实际部署的 `solution_id`（多为下划线）以 `solution-cli local list` 或 `hub get` 返回为准。
 - 开源实机演示（将陆续接进 `solution-cli`）：[Online-Voice-Assistant](https://github.com/Love4yzp/Online-Voice-Assistant)（Reachy Mini 无线版语音与动作互动）、[rebot-b601-102-record-demo](https://github.com/Love4yzp/rebot-b601-102-record-demo)（7 轴机械臂示教、录制与回放控制台）。
 
 ## 快速开始
@@ -30,7 +30,7 @@ A Git + Markdown + AI Agent template for building and running any smart physical
 1. 点右上角 **Use this template** 建自己的仓库（建议选 Private；密码和密钥不进仓）。
 2. 给 AI Agent 装 `solution-cli`：
    ```bash
-   npx -y --registry=https://registry.npmjs.org/ @seeed-studio/solution-cli@latest install --agent <claude|codex|antigravity|workbuddy|codebuddy> -y
+   npx -y --registry=https://registry.npmjs.org/ @seeed-studio/solution-cli@latest install --agent <claude|codex|antigravity|workbuddy|codebuddy|doubao|hermes|all> -y
    ```
 3. 克隆仓库后打开 AI Agent，告诉它你的空间形态和手头的设备即可开工。
 

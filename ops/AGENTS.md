@@ -4,18 +4,23 @@
 
 ## 使用 `solution-cli`
 
-涉及硬件规格、电源配件、可部署方案、已部署容器检查或芯片排障时，优先调用 `solution-cli`。每次调用只执行一条纯命令，不拼 `&&`、`||`、管道或重定向。
+涉及硬件规格、电源配件、可部署方案、已部署容器检查或芯片排障时，优先调用 `solution-cli`（以下以 v0.5.7 实测为准）。每次调用只执行一条纯命令，不拼 `&&`、`||`、管道或重定向。
 
 | 场景 | 命令 |
 |---|---|
 | 查硬件规格、接口与包装清单 | `solution-cli product search "<型号或SKU>" --section all --json` |
 | 查官方电源与必需配件 | `solution-cli product accessories <family_id> --compact --json` |
-| 搜索可部署方案 | `solution-cli hub search "<关键词>" --locale zh --limit 5 --json` |
-| 查方案架构、硬件需求与部署说明 | `solution-cli hub get <id> --sections description,architecture,products,deployment --json` |
+| 搜索场景与参考设计（Hub 检索） | `solution-cli hub search "<关键词>" --locale zh --limit 5 --json` |
+| 查方案架构、硬件需求与预设模式 | `solution-cli hub get <id> --sections description,architecture,products,deployment --json` |
+| 查本机已拉取的可部署方案与 `solution_id` | `solution-cli local list --json` |
 | 查芯片与边缘硬件已知坑 | `solution-cli gotchas "<现象或关键词>" --chip <rk3588\|jetson\|recamera\|hailo> --json` |
-| 查设备上运行中的方案容器 | `solution-cli app list --compact --json` |
-| 方案部署前预检 | `solution-cli deploy <id> --check` |
-| 执行部署与查看日志 | `solution-cli deploy <id> --yes` / `solution-cli deploy status <deployment_id>` |
+| 查边缘机上运行中的方案容器 | `solution-cli app list --host <ip> --compact --json` |
+| 方案部署前预检 | `solution-cli deploy <solution_id> --check --preset <preset> --connection '<json>'` |
+| 执行部署与查看状态 | `solution-cli deploy <solution_id> --preset <preset> --connection '<json>' --yes` / `solution-cli deploy status <deployment_id>` |
+
+使用要点：
+- **区分检索 ID 与可部署 `solution_id`**：`hub search` 返回的 Scenario 检索 ID 多为连字符（如 `fall-detection`），而 Reference Design 及 `local list` 里真正用于 `deploy` 的 `solution_id` 多为下划线（如 `fall_detection`、`conversational_voice_ai`）。部署前先用 `solution-cli local list` 或 `hub get <id> --section overview` 核对 `solution_id` 与可用 `--preset`。
+- **区分执行位置**：`solution-cli` 默认在**维护机**执行，通过 `--connection`（`deploy`，JSON 映射 `device_id -> 连接参数`）或 `--host <ip>`（`app list` / `app remove`）指向目标边缘机；若直接 SSH 到边缘机本机执行，可省略 `--host`。
 
 未安装 `solution-cli` 时，按仓库根目录 `README.md` 的安装命令配置后再操作。
 
@@ -43,7 +48,7 @@ SSH 连接复用建议在 `~/.ssh/config` 开启 `ControlMaster auto`、`Control
 1. 明确目标：服务于什么场景、谁使用、常驻还是按需（对应 `expect`）。
 2. 检查目标机资源：核对磁盘余量、内存余量，以及端口是否和 `../devices/<id>.md` 里已有 `ports` 冲突。
 3. 选择安装方式（对应 `install` 字段）：
-   - `solution-cli hub search` 有匹配方案时，优先先跑 `solution-cli deploy <id> --check` 预检，再安装（`install: solution`，记录 `solution: <id>`）。
+   - `solution-cli hub search` / `local list` 有匹配方案时，先确认 `solution_id` 和 `--preset`，在维护机跑 `solution-cli deploy <solution_id> --check --preset <preset> --connection '<json>'` 预检，再安装（`install: solution`，记录 `solution: <solution_id>`）。
    - 自维护容器应用用 docker compose（`install: compose`）。
    - 自维护本地程序写成 systemd unit（`install: daemon`）。
    - 第三方安装器按厂商方式装（`install: vendor`）。
