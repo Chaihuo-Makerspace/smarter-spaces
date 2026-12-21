@@ -19,7 +19,7 @@
 | 执行部署与查看状态 | `solution-cli deploy <solution_id> --preset <preset> --connection '<json>' --yes` / `solution-cli deploy status <deployment_id>` |
 
 使用要点：
-- **区分检索 ID 与可部署 `solution_id`**：`hub search` 返回的 Scenario 检索 ID 多为连字符（如 `fall-detection`），而 Reference Design 及 `local list` 里真正用于 `deploy` 的 `solution_id` 多为下划线（如 `fall_detection`、`conversational_voice_ai`）。部署前先用 `solution-cli local list` 确认本机已拉取的 `solution_id`，再用 `solution-cli hub get <solution_id> --section overview --json`（或 `solution-cli local explain <solution_id>`）核对可用 `--preset`。
+- **区分检索 ID 与可部署 `solution_id`**：`hub search` 返回的 Scenario 检索 ID 多为连字符（如 `fall-detection`），而 Reference Design 及 `local list` 里真正用于 `deploy` 的 `solution_id` 多为下划线（如 `fall_detection`、`conversational_voice_ai`）。部署前先用 `solution-cli local list` 确认本机已拉取的 `solution_id`，再用 `solution-cli hub get <solution_id> --section overview --json` 核对可用 `--preset`。
 - **区分执行位置**：`solution-cli` 默认在**维护机**执行，通过 `--connection`（`deploy`，JSON 映射 `device_id -> 连接参数`）或 `--host <ip>`（`app list` / `app remove`）指向目标边缘机；若直接 SSH 到边缘机本机执行，可省略 `--host`。
 
 未安装 `solution-cli` 时，按仓库根目录 `README.md` 的安装命令配置后再操作。

@@ -135,22 +135,24 @@ class TestValidate(unittest.TestCase):
             self.assertEqual(log_count, 1)
 
     def test_index_requires_actual_link_target(self):
-        # Wrong link target or HTML comment should NOT count as registered.
-        bad_index = VALID_INDEX.replace(
-            "[studio-hub.md](studio-hub.md)",
+        # Wrong link target, devices/-prefixed target, inline code, or HTML comment should NOT count.
+        for bad_entry in [
             "[studio-hub.md](wrong.md) <!-- studio-hub.md -->",
-        )
-        with tempfile.TemporaryDirectory() as td:
-            base = write_repo(
-                pathlib.Path(td),
-                devices={"studio-hub.md": VALID_DEVICE},
-                index=bad_index,
-            )
-            errors, _, _ = validate.validate_repo(base)
-            self.assertTrue(
-                any("missing link target for devices/studio-hub.md" in e for e in errors),
-                errors,
-            )
+            "[studio-hub.md](devices/studio-hub.md)",
+            "`[studio-hub.md](studio-hub.md)`",
+        ]:
+            bad_index = VALID_INDEX.replace("[studio-hub.md](studio-hub.md)", bad_entry)
+            with tempfile.TemporaryDirectory() as td:
+                base = write_repo(
+                    pathlib.Path(td),
+                    devices={"studio-hub.md": VALID_DEVICE},
+                    index=bad_index,
+                )
+                errors, _, _ = validate.validate_repo(base)
+                self.assertTrue(
+                    any("missing link target for devices/studio-hub.md" in e for e in errors),
+                    f"Expected failure for {bad_entry!r}, got {errors}",
+                )
 
     def test_index_template_link_fails_in_real_mode(self):
         bad_index = VALID_INDEX + "| example | ex | demo | [ex.md](_template.md) |\n"
@@ -206,6 +208,10 @@ class TestValidate(unittest.TestCase):
             "password: superSecretValue99",
             "password: 中文123",
             "password: $5demo",
+            "password: ${PASS}suffix",
+            "password: redacted123",
+            "token: 见山123",
+            "`password=demo123`",
             'token: "hardcoded_tok_12345"',
             "user=admin, password=realpass, token=realtok",
         ]
@@ -264,35 +270,70 @@ class TestValidate(unittest.TestCase):
             self.assertTrue(any("accepted" in e for e in errors), errors)
             self.assertTrue(any("under '## 应用'" in e for e in errors), errors)
 
-    def test_impossible_yaml_calendar_date_is_caught_cleanly(self):
-        impossible_dev = VALID_DEVICE.replace("verified_at: 2026-03-15T08:00Z", "verified_at: 2026-02-30")
+    def test_impossible_yaml_calendar_date_and_bad_tags_and_nonscalar_id(self):
+        # Unquoted invalid tz offset (+01:99) must be rejected (no PyYAML normalization).
+        bad_unquoted_tz = VALID_DEVICE.replace(
+            "verified_at: 2026-03-15T08:00Z", "verified_at: 2026-03-15T08:00:00+01:99"
+        )
         with tempfile.TemporaryDirectory() as td:
-            base = write_repo(pathlib.Path(td), devices={"studio-hub.md": impossible_dev})
+            base = write_repo(pathlib.Path(td), devices={"studio-hub.md": bad_unquoted_tz})
             errors, _, _ = validate.validate_repo(base)
-            self.assertTrue(any("YAML parse error" in e for e in errors), errors)
+            self.assertTrue(any("verified_at" in e for e in errors), errors)
+
+        # Fractional timestamps of width 1, 3, 6, 9 must all pass across Python versions.
+        for ts in [
+            "2026-03-15T08:00:00.1Z",
+            "2026-03-15T08:00:00.123Z",
+            "2026-03-15T08:00:00.123456Z",
+            "2026-03-15T08:00:00.123456789Z",
+        ]:
+            self.assertTrue(validate.is_valid_verified_at(ts), ts)
+
+        # Malformed explicit YAML tags and non-scalar IDs must not crash validation.
+        for snippet in [
+            "verified_at: !!timestamp invalid",
+            "verified_at: !!bool typo",
+            'verified_at: !!int ""',
+            "id: [studio-hub]",
+        ]:
+            key = snippet.split(":", 1)[0]
+            target_line = "id: studio-hub" if key == "id" else "verified_at: 2026-03-15T08:00Z"
+            bad = VALID_DEVICE.replace(target_line, snippet)
+            with tempfile.TemporaryDirectory() as td:
+                base = write_repo(pathlib.Path(td), devices={"studio-hub.md": bad})
+                errors, _, _ = validate.validate_repo(base)
+                self.assertTrue(errors, f"Expected error for {snippet!r}")
+
+        # <u> and <s> HTML tags should not trigger placeholder false positives.
+        self.assertEqual(validate.find_placeholders("<u>underline</u> <s>strike</s>"), [])
+
+        # Indented H1 and HTML comments in ## 应用 must not register headings.
+        self.assertEqual(
+            validate.extract_app_headings("## 应用\n  # Other\n### wrong\n<!-- ### hidden -->\n"),
+            set(),
+        )
 
 
 class TestCollectAndRemoteFacts(unittest.TestCase):
-    def test_load_devices_isolates_yaml_syntax_and_constructor_errors(self):
+    def test_load_devices_isolates_yaml_errors_and_rejects_traversal_id(self):
         broken_syntax = "---\nid: [broken\n---\n"
-        broken_date = VALID_DEVICE.replace("studio-hub", "bad-date").replace(
-            "verified_at: 2026-03-15T08:00Z", "verified_at: 2026-02-30"
+        broken_tag = VALID_DEVICE.replace("studio-hub", "bad-tag").replace(
+            "verified_at: 2026-03-15T08:00Z", "verified_at: !!timestamp invalid"
         )
+        traversal_id = VALID_DEVICE.replace("id: studio-hub", "id: ../escape")
         with tempfile.TemporaryDirectory() as td:
             base = write_repo(
                 pathlib.Path(td),
                 devices={
                     "broken.md": broken_syntax,
-                    "bad-date.md": broken_date,
+                    "bad-tag.md": broken_tag,
+                    "escape.md": traversal_id,
                     "studio-hub.md": VALID_DEVICE,
                 },
             )
             devices, errors = collect.load_devices(base)
-            self.assertIn("studio-hub", devices)
-            self.assertNotIn("broken", devices)
-            self.assertNotIn("bad-date", devices)
-            self.assertEqual(len(errors), 2)
-            self.assertTrue(all("YAML parse error" in e for e in errors), errors)
+            self.assertEqual(list(devices.keys()), ["studio-hub"])
+            self.assertEqual(len(errors), 3)
 
     def test_destination_detects_custom_ssh_config_including_proxycommand(self):
         cfg = {
@@ -440,7 +481,8 @@ class TestCollectAndRemoteFacts(unittest.TestCase):
             self.assertEqual(status, "python3_missing")
 
     def test_remote_facts_dynamic_interfaces_and_ports(self):
-        self.assertEqual(remote_facts.parse_ports("8123, 9090, bad, 70000, 8123"), [8123, 9090])
+        self.assertEqual(remote_facts.parse_ports("8123, 9090, bad, 70000, ², 8123"), [8123, 9090])
+        self.assertEqual(collect.extract_app_ports({"apps": {"a": {"ports": ["²", 8123, True]}}}), [8123])
 
         with mock.patch.object(
             remote_facts.glob, "glob", return_value=["/sys/class/net/lo", "/sys/class/net/eth0", "/sys/class/net/wan"]

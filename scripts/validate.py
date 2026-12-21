@@ -39,14 +39,17 @@ ANGLE_TOKEN_RE = re.compile(r"<([^<>\n]{1,80})>")
 ASCII_PLACEHOLDER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*(?:\s+[A-Za-z0-9_-]+)*$")
 
 HTML_TAGS = {
-    "a", "abbr", "article", "aside", "audio", "b", "blockquote", "br", "button",
-    "caption", "cite", "code", "col", "colgroup", "dd", "del", "details", "div",
-    "dl", "dt", "em", "figcaption", "figure", "footer", "form",
+    "a", "abbr", "article", "aside", "audio", "b", "bdi", "bdo", "blockquote",
+    "br", "button", "canvas", "caption", "cite", "code", "col", "colgroup",
+    "data", "dd", "del", "details", "dfn", "dialog", "div", "dl", "dt", "em",
+    "figcaption", "figure", "footer", "form",
     "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "i", "iframe", "img",
-    "input", "ins", "kbd", "label", "li", "main", "mark", "nav", "ol", "option",
-    "p", "path", "picture", "pre", "samp", "section", "select", "small", "source",
-    "span", "strong", "sub", "summary", "sup", "svg", "table", "tbody", "td",
-    "textarea", "tfoot", "th", "thead", "time", "tr", "ul", "var", "video",
+    "input", "ins", "kbd", "label", "li", "main", "mark", "meter", "nav", "ol",
+    "option", "output", "p", "path", "picture", "pre", "progress", "q", "rp",
+    "rt", "ruby", "s", "samp", "section", "select", "small", "source", "span",
+    "strong", "sub", "summary", "sup", "svg", "table", "tbody", "td", "template",
+    "textarea", "tfoot", "th", "thead", "time", "tr", "u", "ul", "var", "video",
+    "wbr",
 }
 
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -58,9 +61,9 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 KV_SECRET_RE = re.compile(
-    r"(?i)(?:^|[\s,{;])['\"]?"
+    r"(?i)(?:^|[\s,{;`])['\"]?"
     r"(password|passwd|api[_-]?key|access[_-]?token|auth[_-]?token|setup[_-]?key|auth[_-]?key|secret(?:_key)?|token)"
-    r"['\"]?\s*[:=]\s*(\"[^\"]*\"|'[^']*'|`[^`]*`|\$\{[A-Za-z_][A-Za-z0-9_]*\}|[^,;#}\]\r\n]+)"
+    r"['\"]?\s*[:=]\s*(\"[^\"]*\"|'[^']*'|`[^`]*`|(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|[^,;#}\]\r\n`])+)"
 )
 ENV_REF_RE = re.compile(r"^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$")
 SAFE_SECRET_VALUES = {
@@ -69,12 +72,23 @@ SAFE_SECRET_VALUES = {
     "无", "待补", "略", "不写进仓库", "不写入仓库",
 }
 SAFE_SECRET_PREFIX_RE = re.compile(
-    r"(?i)^(?:see\s|stored\s+in\s|from\s|in\s+local\s|not\s+stored|omitted|redacted|"
-    r"见|存放于|保存在|从|由|不写|仅存)"
+    r"(?i)^(?:see\s+|stored\s+in\s+|from\s+|in\s+local\s+|not\s+stored\b|omitted\b|redacted(?:\s|$)|"
+    r"见本机|见\s+|存放于|保存在|从维护人|由维护人|不写进仓库|不写入仓库|仅存)"
 )
 
 MD_LINK_RE = re.compile(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+class _NoTimestampSafeLoader(yaml.SafeLoader):
+    pass
+
+
+_NoTimestampSafeLoader.yaml_implicit_resolvers = {
+    k: [(tag, pat) for tag, pat in v if tag != "tag:yaml.org,2002:timestamp"]
+    for k, v in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
 
 
 def is_valid_ymd(value) -> bool:
@@ -102,6 +116,13 @@ def is_valid_verified_at(value) -> bool:
             norm = s[:-1] + "+00:00" if s.endswith("Z") else s
             if re.search(r"[+-]\d{4}$", norm):
                 norm = norm[:-2] + ":" + norm[-2:]
+            # Normalize fractional seconds to 6 digits for Python 3.8/3.9 fromisoformat() compatibility.
+            norm = re.sub(
+                r"\.(\d{1,9})",
+                lambda m: "." + m.group(1)[:6].ljust(6, "0"),
+                norm,
+                count=1,
+            )
             try:
                 datetime.datetime.fromisoformat(norm)
                 return True
@@ -126,7 +147,8 @@ def extract_app_headings(body: str) -> set[str]:
     headings: set[str] = set()
     fence: tuple[str, int] | None = None
     in_apps = False
-    for line in body.splitlines():
+    cleaned = HTML_COMMENT_RE.sub("", body)
+    for line in cleaned.splitlines():
         marker = _fence_marker(line)
         if marker is not None:
             if fence is None:
@@ -137,14 +159,16 @@ def extract_app_headings(body: str) -> set[str]:
                 continue
         if fence is not None:
             continue
-        if line.startswith("# ") and not line.startswith("## "):
+        indent = len(line) - len(line.lstrip(" "))
+        candidate = line[indent:] if indent <= 3 else line
+        if candidate.startswith("# ") and not candidate.startswith("## "):
             in_apps = False
             continue
-        if line.startswith("## ") and not line.startswith("### "):
-            in_apps = line[3:].strip() == "应用"
+        if candidate.startswith("## ") and not candidate.startswith("### "):
+            in_apps = candidate[3:].strip() == "应用"
             continue
-        if in_apps and line.startswith("### ") and not line.startswith("#### "):
-            headings.add(line[4:].strip())
+        if in_apps and candidate.startswith("### ") and not candidate.startswith("#### "):
+            headings.add(candidate[4:].strip())
     return headings
 
 
@@ -204,8 +228,8 @@ def parse_frontmatter(path: pathlib.Path, rel_path: str, errors: list[str]):
         errors.append(f"{rel_path}: unclosed YAML frontmatter")
         return None, text, text
     try:
-        fm = yaml.safe_load(parts[1])
-    except (yaml.YAMLError, ValueError, OverflowError) as exc:
+        fm = yaml.load(parts[1], Loader=_NoTimestampSafeLoader)
+    except (yaml.YAMLError, ValueError, OverflowError, AttributeError, KeyError, IndexError, TypeError) as exc:
         first_line = str(exc).splitlines()[0] if str(exc) else "invalid YAML"
         errors.append(f"{rel_path}: YAML parse error: {first_line}")
         return None, text, text
@@ -241,11 +265,14 @@ def validate_device(
     if fm is None:
         return None, set()
 
-    dev_id = fm.get("id")
-    if not isinstance(dev_id, str) or not dev_id.strip():
+    dev_id_raw = fm.get("id")
+    dev_id: str | None = None
+    if not isinstance(dev_id_raw, str) or not dev_id_raw.strip():
         errors.append(f"{rel_path}: missing non-empty id")
-    elif check_filename_match and dev_id != path.stem:
-        errors.append(f"{rel_path}: id {dev_id!r} must match filename {path.stem!r}")
+    else:
+        dev_id = dev_id_raw
+        if check_filename_match and dev_id != path.stem:
+            errors.append(f"{rel_path}: id {dev_id!r} must match filename {path.stem!r}")
 
     if not fm.get("role"):
         errors.append(f"{rel_path}: missing role")
@@ -340,7 +367,8 @@ def _extract_index_link_targets(index_text: str) -> set[str]:
                 continue
         if fence is not None:
             continue
-        for raw_target in MD_LINK_RE.findall(line):
+        without_code = INLINE_CODE_RE.sub("", line)
+        for raw_target in MD_LINK_RE.findall(without_code):
             target = raw_target.split("#", 1)[0].split("?", 1)[0].strip()
             if target.startswith("./"):
                 target = target[2:]
@@ -378,7 +406,7 @@ def validate_index(
         )
 
     for dev_path in real_device_files:
-        if dev_path.name not in linked_targets and f"devices/{dev_path.name}" not in linked_targets:
+        if dev_path.name not in linked_targets:
             rel = dev_path.relative_to(base).as_posix()
             errors.append(f"devices/INDEX.md: missing link target for {rel}")
 

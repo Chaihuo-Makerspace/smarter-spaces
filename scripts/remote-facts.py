@@ -23,7 +23,7 @@ def parse_ports(raw: str | None) -> list[int]:
     ports: list[int] = []
     for item in raw.split(","):
         item = item.strip()
-        if not item or not item.isdigit():
+        if not item or not (item.isascii() and item.isdigit()):
             continue
         port = int(item)
         if 1 <= port <= 65535:
@@ -246,9 +246,12 @@ def main(argv: list[str] | None = None) -> int:
         ports = sorted(set(default_ports) | set(parse_ports(args.ports)))
         deadline = time.monotonic() + HTTP_PROBE_BUDGET_SECONDS
         for port in ports:
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.2:
                 facts["http_root_probes_truncated"] = True
                 break
+            max_time = min(2.0, max(0.2, remaining))
+            conn_timeout = min(1.0, max_time)
             scheme = "https" if port == 8443 else "http"
             facts["http_root_probes"].append(
                 {
@@ -257,10 +260,11 @@ def main(argv: list[str] | None = None) -> int:
                         [
                             "curl", "--noproxy", "*", "-k", "-s",
                             "-o", "/dev/null", "-w", "%{http_code}",
-                            "--connect-timeout", "1", "--max-time", "2",
+                            "--connect-timeout", f"{conn_timeout:.2f}",
+                            "--max-time", f"{max_time:.2f}",
                             f"{scheme}://127.0.0.1:{port}/",
                         ],
-                        timeout=3,
+                        timeout=min(3.0, remaining + 0.5),
                     ),
                 }
             )

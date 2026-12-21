@@ -61,6 +61,7 @@ for p in /sys/class/net/*; do
   [ "$n" = "lo" ] && continue
   [ -f "$p/carrier" ] && echo "$n=$(cat "$p/carrier" 2>/dev/null)"
 done
+exit 0
 """
 
 
@@ -90,14 +91,25 @@ def load_devices(base: pathlib.Path) -> tuple[dict[str, dict], list[str]]:
             continue
         try:
             front = yaml.safe_load(parts[1])
-        except (yaml.YAMLError, ValueError, OverflowError) as exc:
+        except (yaml.YAMLError, ValueError, OverflowError, AttributeError, KeyError, IndexError, TypeError) as exc:
             first_line = str(exc).splitlines()[0] if str(exc) else "invalid YAML"
             errors.append(f"{rel}: YAML parse error: {first_line}")
             continue
-        if not isinstance(front, dict) or not front.get("id"):
+        if not isinstance(front, dict):
             errors.append(f"{rel}: frontmatter must be a mapping with non-empty id")
             continue
-        devices[str(front["id"])] = front
+        raw_id = front.get("id")
+        if (
+            not isinstance(raw_id, str)
+            or not raw_id.strip()
+            or raw_id != path.stem
+            or "/" in raw_id
+            or "\\" in raw_id
+            or raw_id in (".", "..")
+        ):
+            errors.append(f"{rel}: invalid id {raw_id!r} (must be a safe single filename matching {path.stem!r})")
+            continue
+        devices[raw_id] = front
     return devices, errors
 
 
@@ -179,7 +191,7 @@ def extract_app_ports(device_cfg: dict) -> list[int]:
                 continue
             if isinstance(item, int):
                 port = item
-            elif isinstance(item, str) and item.strip().isdigit():
+            elif isinstance(item, str) and item.strip().isascii() and item.strip().isdigit():
                 port = int(item.strip())
             else:
                 continue
@@ -314,40 +326,25 @@ def collect_device(
             target = destination(dev_id, device_cfg, use_lan=False, runner=runner)
             active_jump = None
             record["ssh_target"] = target
-            try:
-                result = run_probe(target, None)
-            except subprocess.TimeoutExpired as exc:
-                if not jump:
-                    raise
+            result = run_probe(target, None)
+            if (
+                result.returncode == 255
+                and jump
+                and not _is_host_key_error(result.stderr)
+                and not _is_auth_error(result.stderr)
+                and _is_network_error(result.stderr)
+            ):
                 try:
                     lan_target = destination(dev_id, device_cfg, use_lan=True, runner=runner)
                 except ValueError:
-                    raise exc
-                record["primary_error"] = str(exc)[:200]
-                target = lan_target
-                active_jump = jump
-                record["ssh_target"] = target
-                record["used_jump"] = active_jump
-                result = run_probe(target, active_jump)
-            else:
-                if (
-                    result.returncode == 255
-                    and jump
-                    and not _is_host_key_error(result.stderr)
-                    and not _is_auth_error(result.stderr)
-                    and _is_network_error(result.stderr)
-                ):
-                    try:
-                        lan_target = destination(dev_id, device_cfg, use_lan=True, runner=runner)
-                    except ValueError:
-                        lan_target = None
-                    if lan_target:
-                        record["primary_stderr"] = result.stderr.strip()[:400]
-                        target = lan_target
-                        active_jump = jump
-                        record["ssh_target"] = target
-                        record["used_jump"] = active_jump
-                        result = run_probe(target, active_jump)
+                    lan_target = None
+                if lan_target:
+                    record["primary_stderr"] = result.stderr.strip()[:400]
+                    target = lan_target
+                    active_jump = jump
+                    record["ssh_target"] = target
+                    record["used_jump"] = active_jump
+                    result = run_probe(target, active_jump)
 
         record["exit_code"] = result.returncode
         record["stderr"] = result.stderr.strip()[:1000]
