@@ -12,16 +12,19 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Validate templates
         run: uv run scripts/validate.py --check-templates
-      - name: Validate real device cards (if present)
+      - name: Validate real device cards or logs (if present)
         run: |
           if find devices -maxdepth 1 -name '*.md' \
             ! -name 'AGENTS.md' \
             ! -name 'INDEX.md' \
             ! -name 'ROUTES-TEST.md' \
+            ! -name '_*.md' | grep -q . || \
+            find log -maxdepth 1 -name '*.md' \
+            ! -name 'AGENTS.md' \
             ! -name '_*.md' | grep -q .; then
             uv run scripts/validate.py
           else
-            echo "No real device cards found; skipping non-template validation."
+            echo "No real device cards or logs found; skipping non-template validation."
           fi
       - name: Run unit tests
         run: uv run --with pyyaml python -m unittest discover -s tests -v

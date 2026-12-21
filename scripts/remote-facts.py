@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Read-only device facts. Never read environment, credentials, or container Config.Env."""
+from __future__ import annotations
+
 import argparse
 import datetime
 import glob
@@ -10,6 +12,9 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
+
+HTTP_PROBE_BUDGET_SECONDS = 30.0
 
 
 def parse_ports(raw: str | None) -> list[int]:
@@ -18,15 +23,12 @@ def parse_ports(raw: str | None) -> list[int]:
     ports: list[int] = []
     for item in raw.split(","):
         item = item.strip()
-        if not item:
+        if not item or not item.isdigit():
             continue
-        try:
-            port = int(item)
-        except ValueError:
-            continue
+        port = int(item)
         if 1 <= port <= 65535:
             ports.append(port)
-    return ports
+    return sorted(set(ports))
 
 
 def run(argv, timeout=8):
@@ -242,7 +244,11 @@ def main(argv: list[str] | None = None) -> int:
             else [80, 1880, 3000, 5000, 8000, 8080, 8123, 8443, 11434]
         )
         ports = sorted(set(default_ports) | set(parse_ports(args.ports)))
+        deadline = time.monotonic() + HTTP_PROBE_BUDGET_SECONDS
         for port in ports:
+            if time.monotonic() >= deadline:
+                facts["http_root_probes_truncated"] = True
+                break
             scheme = "https" if port == 8443 else "http"
             facts["http_root_probes"].append(
                 {

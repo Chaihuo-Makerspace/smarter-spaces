@@ -7,6 +7,8 @@
 Writes raw per-device JSON to a temporary directory outside the repo;
 use it to update devices/<id>.md, then discard it.
 """
+from __future__ import annotations
+
 import argparse
 import concurrent.futures
 import datetime
@@ -19,7 +21,29 @@ import yaml
 
 SKIP_NAMES = {"AGENTS.md", "INDEX.md", "ROUTES-TEST.md"}
 SSH_PROBE_SENTINEL = "__smarter_spaces_probe_nonexistent__"
-SSH_COMPARE_KEYS = ("user", "port", "identityfile", "proxyjump")
+SSH_COMPARE_KEYS = ("user", "port", "identityfile", "proxyjump", "proxycommand")
+
+NETWORK_ERROR_MARKERS = (
+    "connection timed out",
+    "operation timed out",
+    "connection refused",
+    "no route to host",
+    "network is unreachable",
+    "could not resolve hostname",
+    "temporary failure in name resolution",
+    "connection reset by peer",
+    "connection closed by",
+    "kex_exchange_identification",
+)
+AUTH_ERROR_MARKERS = (
+    "permission denied",
+    "authentication failed",
+    "too many authentication failures",
+)
+HOST_KEY_ERROR_MARKERS = (
+    "host key verification failed",
+    "remote host identification has changed",
+)
 
 POSIX_SH_FALLBACK = r"""
 echo "===HOSTNAME==="; uname -n 2>/dev/null || hostname 2>/dev/null
@@ -40,8 +64,12 @@ done
 """
 
 
+def _as_dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
 def load_devices(base: pathlib.Path) -> tuple[dict[str, dict], list[str]]:
-    """Load devices/*.md frontmatter, isolating YAML syntax errors per file."""
+    """Load devices/*.md frontmatter, isolating YAML syntax/constructor errors per file."""
     devices: dict[str, dict] = {}
     errors: list[str] = []
     devices_dir = base / "devices"
@@ -62,7 +90,7 @@ def load_devices(base: pathlib.Path) -> tuple[dict[str, dict], list[str]]:
             continue
         try:
             front = yaml.safe_load(parts[1])
-        except yaml.YAMLError as exc:
+        except (yaml.YAMLError, ValueError, OverflowError) as exc:
             first_line = str(exc).splitlines()[0] if str(exc) else "invalid YAML"
             errors.append(f"{rel}: YAML parse error: {first_line}")
             continue
@@ -116,36 +144,44 @@ def destination(
     """Prefer a configured SSH alias; fall back to user@overlay_ip or user@lan_ip."""
     if not use_lan and has_custom_ssh_config(dev_id, runner=runner):
         return dev_id
-    access = device_cfg.get("access") or {}
+    access = _as_dict(device_cfg.get("access"))
     user = access.get("user")
+    if not isinstance(user, str) or not user.strip():
+        user = None
     if use_lan:
-        ip = (access.get("lan") or {}).get("ip")
+        ip = _as_dict(access.get("lan")).get("ip")
     else:
         ip = (
-            (access.get("overlay") or {}).get("ip")
-            or (access.get("netbird") or {}).get("ip")
-            or (access.get("lan") or {}).get("ip")
+            _as_dict(access.get("overlay")).get("ip")
+            or _as_dict(access.get("netbird")).get("ip")
+            or _as_dict(access.get("lan")).get("ip")
         )
+    if not isinstance(ip, str) or not ip.strip():
+        ip = None
     if not user or not ip:
-        raise ValueError(f"{dev_id}: missing access.user or {'lan' if use_lan else 'overlay/lan'} ip")
-    return f"{user}@{ip}"
+        raise ValueError(
+            f"{dev_id}: missing access.user or {'lan' if use_lan else 'overlay/lan'} ip"
+        )
+    return f"{user.strip()}@{ip.strip()}"
 
 
 def extract_app_ports(device_cfg: dict) -> list[int]:
     ports: set[int] = set()
-    apps = device_cfg.get("apps") or {}
-    if not isinstance(apps, dict):
-        return []
+    apps = _as_dict(device_cfg.get("apps"))
     for cfg in apps.values():
         if not isinstance(cfg, dict):
             continue
-        raw_ports = cfg.get("ports") or []
+        raw_ports = cfg.get("ports")
         if not isinstance(raw_ports, list):
             continue
         for item in raw_ports:
-            try:
-                port = int(item)
-            except (TypeError, ValueError):
+            if isinstance(item, bool):
+                continue
+            if isinstance(item, int):
+                port = item
+            elif isinstance(item, str) and item.strip().isdigit():
+                port = int(item.strip())
+            else:
                 continue
             if 1 <= port <= 65535:
                 ports.add(port)
@@ -167,7 +203,7 @@ def build_ssh_cmd(target: str, remote_cmd: str, jump: str | None = None) -> list
     return cmd
 
 
-def parse_sh_fallback(stdout: str) -> dict:
+def parse_sh_fallback(stdout: str) -> dict | None:
     sections: dict[str, list[str]] = {}
     current = None
     for line in stdout.splitlines():
@@ -176,6 +212,9 @@ def parse_sh_fallback(stdout: str) -> dict:
             sections[current] = []
         elif current is not None:
             sections[current].append(line)
+
+    if not sections:
+        return None
 
     def text_of(key: str) -> str | None:
         val = "\n".join(sections.get(key, [])).strip()
@@ -187,7 +226,7 @@ def parse_sh_fallback(stdout: str) -> dict:
             iface, val = line.split("=", 1)
             carrier[iface.strip()] = val.strip()
 
-    return {
+    facts = {
         "observed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "probe": "posix-sh-fallback",
         "note": "python3 unavailable on remote; collected minimal POSIX sh facts",
@@ -202,6 +241,25 @@ def parse_sh_fallback(stdout: str) -> dict:
         "addresses": text_of("ADDRESSES"),
         "ethernet_carrier": carrier,
     }
+    identifying_keys = ("hostname", "kernel", "os_release", "openwrt_release", "addresses", "filesystems")
+    if not any(facts[k] for k in identifying_keys):
+        return None
+    return facts
+
+
+def _is_host_key_error(stderr: str) -> bool:
+    low = (stderr or "").lower()
+    return any(m in low for m in HOST_KEY_ERROR_MARKERS)
+
+
+def _is_auth_error(stderr: str) -> bool:
+    low = (stderr or "").lower()
+    return any(m in low for m in AUTH_ERROR_MARKERS)
+
+
+def _is_network_error(stderr: str) -> bool:
+    low = (stderr or "").lower()
+    return any(m in low for m in NETWORK_ERROR_MARKERS)
 
 
 def _is_python3_missing(result: subprocess.CompletedProcess) -> bool:
@@ -224,80 +282,94 @@ def collect_device(
         "attempted_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "status": "collection_error",
     }
-    access = device_cfg.get("access") or {}
-    jump = str(((access.get("fallback") or {}).get("jump")) or "").strip() or None
-    ports = extract_app_ports(device_cfg)
-    remote_py_cmd = (
-        f"python3 - --ports {','.join(str(p) for p in ports)}" if ports else "python3 -"
-    )
-
-    def run_probe(target: str, jump_host: str | None) -> tuple[str, str | None, subprocess.CompletedProcess]:
-        cmd = build_ssh_cmd(target, remote_py_cmd, jump=jump_host)
-        res = runner(cmd, input=script, capture_output=True, text=True, timeout=100)
-        return target, jump_host, res
 
     try:
-        if use_jump and jump:
-            try:
-                target = destination(dev_id, device_cfg, use_lan=True, runner=runner)
-            except ValueError:
-                target = destination(dev_id, device_cfg, use_lan=False, runner=runner)
-            active_jump = jump
+        access = _as_dict(device_cfg.get("access"))
+        fallback_raw = access.get("fallback")
+        if fallback_raw is not None and not isinstance(fallback_raw, dict):
+            raise ValueError(f"{dev_id}: access.fallback must be a mapping")
+        jump_val = _as_dict(fallback_raw).get("jump")
+        jump = jump_val.strip() if isinstance(jump_val, str) and jump_val.strip() else None
+
+        ports = extract_app_ports(device_cfg)
+        remote_py_cmd = (
+            f"python3 - --ports {','.join(str(p) for p in ports)}" if ports else "python3 -"
+        )
+
+        def run_probe(target: str, jump_host: str | None) -> subprocess.CompletedProcess:
+            cmd = build_ssh_cmd(target, remote_py_cmd, jump=jump_host)
+            return runner(cmd, input=script, capture_output=True, text=True, timeout=100)
+
+        if use_jump:
+            if not jump:
+                raise ValueError(
+                    f"{dev_id}: --use-jump requested but access.fallback.jump is not configured"
+                )
+            target = destination(dev_id, device_cfg, use_lan=True, runner=runner)
+            active_jump: str | None = jump
             record["ssh_target"] = target
             record["used_jump"] = active_jump
-            _, _, result = run_probe(target, active_jump)
+            result = run_probe(target, active_jump)
         else:
             target = destination(dev_id, device_cfg, use_lan=False, runner=runner)
             active_jump = None
             record["ssh_target"] = target
             try:
-                _, _, result = run_probe(target, None)
+                result = run_probe(target, None)
             except subprocess.TimeoutExpired as exc:
                 if not jump:
                     raise
-                record["primary_error"] = str(exc)[:200]
                 try:
-                    target = destination(dev_id, device_cfg, use_lan=True, runner=runner)
+                    lan_target = destination(dev_id, device_cfg, use_lan=True, runner=runner)
                 except ValueError:
-                    pass
+                    raise exc
+                record["primary_error"] = str(exc)[:200]
+                target = lan_target
                 active_jump = jump
                 record["ssh_target"] = target
                 record["used_jump"] = active_jump
-                _, _, result = run_probe(target, active_jump)
+                result = run_probe(target, active_jump)
             else:
                 if (
                     result.returncode == 255
-                    and "Host key verification failed" not in result.stderr
                     and jump
+                    and not _is_host_key_error(result.stderr)
+                    and not _is_auth_error(result.stderr)
+                    and _is_network_error(result.stderr)
                 ):
-                    record["primary_stderr"] = result.stderr.strip()[:400]
                     try:
-                        target = destination(dev_id, device_cfg, use_lan=True, runner=runner)
+                        lan_target = destination(dev_id, device_cfg, use_lan=True, runner=runner)
                     except ValueError:
-                        pass
-                    active_jump = jump
-                    record["ssh_target"] = target
-                    record["used_jump"] = active_jump
-                    _, _, result = run_probe(target, active_jump)
+                        lan_target = None
+                    if lan_target:
+                        record["primary_stderr"] = result.stderr.strip()[:400]
+                        target = lan_target
+                        active_jump = jump
+                        record["ssh_target"] = target
+                        record["used_jump"] = active_jump
+                        result = run_probe(target, active_jump)
 
         record["exit_code"] = result.returncode
         record["stderr"] = result.stderr.strip()[:1000]
         if result.returncode == 0:
             record["facts"] = json.loads(result.stdout)
             record["status"] = "collected"
-        elif "Host key verification failed" in result.stderr:
+        elif _is_host_key_error(result.stderr):
             record["status"] = "host_key_verification_failed"
+        elif _is_auth_error(result.stderr):
+            record["status"] = "auth_failed"
         elif _is_python3_missing(result):
             sh_cmd = build_ssh_cmd(target, "sh -s", jump=active_jump)
             sh_res = runner(
                 sh_cmd, input=POSIX_SH_FALLBACK, capture_output=True, text=True, timeout=60
             )
-            if sh_res.returncode == 0:
-                record["facts"] = parse_sh_fallback(sh_res.stdout)
+            parsed = parse_sh_fallback(sh_res.stdout) if sh_res.returncode == 0 else None
+            if parsed is not None:
+                record["facts"] = parsed
                 record["status"] = "collected_fallback"
             else:
                 record["status"] = "python3_missing"
-                record["fallback_stderr"] = sh_res.stderr.strip()[:400]
+                record["fallback_stderr"] = (sh_res.stderr or "empty fallback output").strip()[:400]
         else:
             record["status"] = (
                 "unreachable" if result.returncode == 255 else "remote_command_failed"
@@ -335,7 +407,7 @@ def main(argv: list[str] | None = None, base: pathlib.Path | None = None) -> int
     parser.add_argument(
         "--use-jump",
         action="store_true",
-        help="connect via access.fallback.jump (-J) directly instead of trying primary first",
+        help="connect via access.fallback.jump (-J) to access.lan.ip directly",
     )
     args = parser.parse_args(argv)
 

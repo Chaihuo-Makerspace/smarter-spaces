@@ -3,6 +3,8 @@
 # dependencies = ["pyyaml"]
 # ///
 """Validate devices/*.md, devices/INDEX.md, and log/*.md frontmatter and cross-references."""
+from __future__ import annotations
+
 import argparse
 import datetime
 import pathlib
@@ -29,18 +31,22 @@ OUTCOME_VALUES = {"解决", "做成", "部分解决", "未解决", "认知"}
 
 YMD_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ISO_DT_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?$"
+    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?"
+    r"(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?$"
 )
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 ANGLE_TOKEN_RE = re.compile(r"<([^<>\n]{1,80})>")
-ASCII_PLACEHOLDER_RE = re.compile(r"^[a-z][a-z0-9_-]*(?:\s+[a-z0-9_-]+)*$")
+ASCII_PLACEHOLDER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*(?:\s+[A-Za-z0-9_-]+)*$")
 
 HTML_TAGS = {
-    "a", "b", "br", "code", "details", "div", "em",
-    "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i",
-    "img", "input", "kbd", "li", "ol", "p", "pre",
-    "span", "strong", "sub", "summary", "sup",
-    "table", "tbody", "td", "th", "thead", "tr", "ul",
+    "a", "abbr", "article", "aside", "audio", "b", "blockquote", "br", "button",
+    "caption", "cite", "code", "col", "colgroup", "dd", "del", "details", "div",
+    "dl", "dt", "em", "figcaption", "figure", "footer", "form",
+    "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "i", "iframe", "img",
+    "input", "ins", "kbd", "label", "li", "main", "mark", "nav", "ol", "option",
+    "p", "path", "picture", "pre", "samp", "section", "select", "small", "source",
+    "span", "strong", "sub", "summary", "sup", "svg", "table", "tbody", "td",
+    "textarea", "tfoot", "th", "thead", "time", "tr", "ul", "var", "video",
 }
 
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -52,14 +58,23 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 KV_SECRET_RE = re.compile(
-    r"(?i)(?:^|[\s,{])['\"]?"
+    r"(?i)(?:^|[\s,{;])['\"]?"
     r"(password|passwd|api[_-]?key|access[_-]?token|auth[_-]?token|setup[_-]?key|auth[_-]?key|secret(?:_key)?|token)"
-    r"['\"]?\s*[:=]\s*([^#\r\n]+)"
+    r"['\"]?\s*[:=]\s*(\"[^\"]*\"|'[^']*'|`[^`]*`|\$\{[A-Za-z_][A-Za-z0-9_]*\}|[^,;#}\]\r\n]+)"
 )
+ENV_REF_RE = re.compile(r"^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$")
 SAFE_SECRET_VALUES = {
     "", "null", "~", "none", "true", "false", "redacted",
     "changeme", "placeholder", "example", "xxx", "***", "todo", "tbd", "n/a",
+    "无", "待补", "略", "不写进仓库", "不写入仓库",
 }
+SAFE_SECRET_PREFIX_RE = re.compile(
+    r"(?i)^(?:see\s|stored\s+in\s|from\s|in\s+local\s|not\s+stored|omitted|redacted|"
+    r"见|存放于|保存在|从|由|不写|仅存)"
+)
+
+MD_LINK_RE = re.compile(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 
 
 def is_valid_ymd(value) -> bool:
@@ -84,25 +99,46 @@ def is_valid_verified_at(value) -> bool:
         if YMD_RE.match(s):
             return is_valid_ymd(s)
         if ISO_DT_RE.match(s):
+            norm = s[:-1] + "+00:00" if s.endswith("Z") else s
+            if re.search(r"[+-]\d{4}$", norm):
+                norm = norm[:-2] + ":" + norm[-2:]
             try:
-                datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+                datetime.datetime.fromisoformat(norm)
                 return True
             except ValueError:
                 return False
     return False
 
 
+def _fence_marker(line: str) -> tuple[str, int] | None:
+    stripped = line.lstrip()
+    if not stripped or stripped[0] not in ("`", "~"):
+        return None
+    ch = stripped[0]
+    count = len(stripped) - len(stripped.lstrip(ch))
+    if count < 3:
+        return None
+    return ch, count
+
+
 def extract_app_headings(body: str) -> set[str]:
     """Return '### <name>' headings strictly inside the '## 应用' section."""
     headings: set[str] = set()
-    in_fence = False
+    fence: tuple[str, int] | None = None
     in_apps = False
     for line in body.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_fence = not in_fence
+        marker = _fence_marker(line)
+        if marker is not None:
+            if fence is None:
+                fence = marker
+                continue
+            if marker[0] == fence[0] and marker[1] >= fence[1] and not line.strip().lstrip(marker[0]):
+                fence = None
+                continue
+        if fence is not None:
             continue
-        if in_fence:
+        if line.startswith("# ") and not line.startswith("## "):
+            in_apps = False
             continue
         if line.startswith("## ") and not line.startswith("### "):
             in_apps = line[3:].strip() == "应用"
@@ -142,15 +178,17 @@ def find_secrets(text: str) -> list[tuple[int, str]]:
                 found.append((lineno, label))
         for match in KV_SECRET_RE.finditer(line):
             key = match.group(1)
-            raw_val = match.group(2).strip().rstrip(",}]").strip()
+            raw_val = match.group(2).strip()
             val = raw_val.strip("'\"`").strip()
             if not val:
                 continue
-            if (val.startswith("<") and val.endswith(">")) or val.startswith("$"):
+            if val.startswith("<") and val.endswith(">"):
+                continue
+            if ENV_REF_RE.match(val):
                 continue
             if val.lower() in SAFE_SECRET_VALUES or set(val) <= {"*", ".", "-", "_"}:
                 continue
-            if CJK_RE.search(val):
+            if SAFE_SECRET_PREFIX_RE.match(val):
                 continue
             found.append((lineno, f"hardcoded {key}"))
     return found
@@ -167,8 +205,9 @@ def parse_frontmatter(path: pathlib.Path, rel_path: str, errors: list[str]):
         return None, text, text
     try:
         fm = yaml.safe_load(parts[1])
-    except yaml.YAMLError as exc:
-        errors.append(f"{rel_path}: YAML parse error: {str(exc).splitlines()[0]}")
+    except (yaml.YAMLError, ValueError, OverflowError) as exc:
+        first_line = str(exc).splitlines()[0] if str(exc) else "invalid YAML"
+        errors.append(f"{rel_path}: YAML parse error: {first_line}")
         return None, text, text
     if not isinstance(fm, dict):
         errors.append(f"{rel_path}: frontmatter must be a mapping")
@@ -225,10 +264,18 @@ def validate_device(
             errors.append(f"{rel_path}: missing access.user")
         if "sudo_nopass" in access and not isinstance(access["sudo_nopass"], bool):
             errors.append(f"{rel_path}: access.sudo_nopass must be true or false")
+        sub_maps: dict[str, dict] = {}
+        for sub_key in ("overlay", "netbird", "lan", "fallback"):
+            sub_val = access.get(sub_key)
+            if sub_val is not None and not isinstance(sub_val, dict):
+                errors.append(f"{rel_path}: access.{sub_key} must be a mapping")
+                sub_maps[sub_key] = {}
+            else:
+                sub_maps[sub_key] = sub_val or {}
         ip = (
-            (access.get("overlay") or {}).get("ip")
-            or (access.get("netbird") or {}).get("ip")
-            or (access.get("lan") or {}).get("ip")
+            sub_maps["overlay"].get("ip")
+            or sub_maps["netbird"].get("ip")
+            or sub_maps["lan"].get("ip")
         )
         if not ip:
             errors.append(f"{rel_path}: access must include overlay.ip or lan.ip")
@@ -278,6 +325,30 @@ def validate_device(
     return dev_id, set(apps)
 
 
+def _extract_index_link_targets(index_text: str) -> set[str]:
+    cleaned = HTML_COMMENT_RE.sub("", index_text)
+    targets: set[str] = set()
+    fence: tuple[str, int] | None = None
+    for line in cleaned.splitlines():
+        marker = _fence_marker(line)
+        if marker is not None:
+            if fence is None:
+                fence = marker
+                continue
+            if marker[0] == fence[0] and marker[1] >= fence[1] and not line.strip().lstrip(marker[0]):
+                fence = None
+                continue
+        if fence is not None:
+            continue
+        for raw_target in MD_LINK_RE.findall(line):
+            target = raw_target.split("#", 1)[0].split("?", 1)[0].strip()
+            if target.startswith("./"):
+                target = target[2:]
+            if target:
+                targets.add(target)
+    return targets
+
+
 def validate_index(
     base: pathlib.Path,
     real_device_files: list[pathlib.Path],
@@ -298,18 +369,18 @@ def validate_index(
         check_placeholders=not check_templates,
     )
 
-    if not check_templates and re.search(r"\]\([^)]*_template\.md\)", index_text):
+    linked_targets = _extract_index_link_targets(index_text)
+    if not check_templates and any(
+        t == "_template.md" or t.endswith("/_template.md") for t in linked_targets
+    ):
         errors.append(
             "devices/INDEX.md: still references _template.md; replace with real device entries"
         )
 
     for dev_path in real_device_files:
-        pattern = re.compile(
-            rf"(?<![A-Za-z0-9_.-]){re.escape(dev_path.name)}(?![A-Za-z0-9_.-])"
-        )
-        if not pattern.search(index_text):
+        if dev_path.name not in linked_targets and f"devices/{dev_path.name}" not in linked_targets:
             rel = dev_path.relative_to(base).as_posix()
-            errors.append(f"devices/INDEX.md: missing registration for {rel}")
+            errors.append(f"devices/INDEX.md: missing link target for {rel}")
 
 
 def validate_log(
@@ -377,7 +448,7 @@ def validate_repo(
                 base,
                 errors,
                 check_filename_match=not is_template,
-                check_placeholders=not check_templates,
+                check_placeholders=not is_template,
             )
             if dev_id:
                 dev_apps[dev_id] = apps
@@ -398,7 +469,7 @@ def validate_repo(
                 base,
                 dev_apps,
                 errors,
-                check_placeholders=not check_templates,
+                check_placeholders=not is_template,
             )
             log_count += 1
 
@@ -410,7 +481,7 @@ def main() -> int:
     parser.add_argument(
         "--check-templates",
         action="store_true",
-        help="also validate devices/_template.md and log/_template.md (allows template placeholders)",
+        help="also validate devices/_template.md and log/_template.md (allows placeholders only in templates and INDEX.md)",
     )
     args = parser.parse_args()
 

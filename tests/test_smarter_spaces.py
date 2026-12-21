@@ -1,4 +1,6 @@
 """Unit tests for scripts/validate.py, scripts/collect.py, and scripts/remote-facts.py."""
+from __future__ import annotations
+
 import importlib.util
 import json
 import pathlib
@@ -132,18 +134,21 @@ class TestValidate(unittest.TestCase):
             self.assertEqual(dev_count, 1)
             self.assertEqual(log_count, 1)
 
-    def test_index_missing_device_fails(self):
+    def test_index_requires_actual_link_target(self):
+        # Wrong link target or HTML comment should NOT count as registered.
+        bad_index = VALID_INDEX.replace(
+            "[studio-hub.md](studio-hub.md)",
+            "[studio-hub.md](wrong.md) <!-- studio-hub.md -->",
+        )
         with tempfile.TemporaryDirectory() as td:
             base = write_repo(
                 pathlib.Path(td),
-                devices={
-                    "studio-hub.md": VALID_DEVICE,
-                    "studio-j40.md": VALID_DEVICE.replace("studio-hub", "studio-j40"),
-                },
+                devices={"studio-hub.md": VALID_DEVICE},
+                index=bad_index,
             )
             errors, _, _ = validate.validate_repo(base)
             self.assertTrue(
-                any("missing registration for devices/studio-j40.md" in e for e in errors),
+                any("missing link target for devices/studio-hub.md" in e for e in errors),
                 errors,
             )
 
@@ -158,25 +163,34 @@ class TestValidate(unittest.TestCase):
             errors, _, _ = validate.validate_repo(base, check_templates=False)
             self.assertTrue(any("_template.md" in e for e in errors), errors)
 
-    def test_placeholders_blocked_in_real_mode(self):
-        placeholder_dev = VALID_DEVICE.replace("user: ubuntu", "user: <ssh-user>").replace(
-            "solution: home-assistant-local-voice-hub",
-            "solution: <solution-id>",
+    def test_placeholders_blocked_including_uppercase_and_real_logs_in_template_mode(self):
+        placeholder_dev = (
+            VALID_DEVICE
+            .replace("user: ubuntu", "user: <SSH_USER>")
+            .replace("solution: home-assistant-local-voice-hub", "solution: <solution-id>")
+            + "\n<mark>highlighted</mark>\n"
         )
         placeholder_index = VALID_INDEX.replace("192.168.1.0/24", "<例如：192.168.1.0/24>")
+        placeholder_log = VALID_LOG + "\n待确认 <IP>\n"
         with tempfile.TemporaryDirectory() as td:
             base = write_repo(
                 pathlib.Path(td),
                 devices={"studio-hub.md": placeholder_dev},
                 index=placeholder_index,
+                logs={"2026-03-16-ha.md": placeholder_log},
             )
             errors, _, _ = validate.validate_repo(base, check_templates=False)
-            self.assertTrue(any("<ssh-user>" in e for e in errors), errors)
+            self.assertTrue(any("<SSH_USER>" in e for e in errors), errors)
             self.assertTrue(any("<solution-id>" in e for e in errors), errors)
             self.assertTrue(any("<例如：192.168.1.0/24>" in e for e in errors), errors)
+            self.assertTrue(any("<IP>" in e for e in errors), errors)
+            self.assertFalse(any("<mark>" in e for e in errors), errors)
 
-    def test_plaintext_secrets_blocked_and_safe_text_allowed(self):
-        # Construct test tokens dynamically so static scanners don't flag test fixtures.
+            # Even in --check-templates mode, real logs still enforce placeholder checks.
+            tmpl_errors, _, _ = validate.validate_repo(base, check_templates=True)
+            self.assertTrue(any("<IP>" in e for e in tmpl_errors), tmpl_errors)
+
+    def test_plaintext_secrets_blocked_and_safe_references_allowed(self):
         gh_tok = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
         sk_tok = "sk-" + "1234567890abcdefghij123456"
         g_tok = "AIza" + "SyD1234567890abcdefghijklm"
@@ -190,7 +204,10 @@ class TestValidate(unittest.TestCase):
             f"note: {g_tok}",
             f"note: {aws_tok}",
             "password: superSecretValue99",
+            "password: 中文123",
+            "password: $5demo",
             'token: "hardcoded_tok_12345"',
+            "user=admin, password=realpass, token=realtok",
         ]
         for snippet in secret_cases:
             with tempfile.TemporaryDirectory() as td:
@@ -202,7 +219,14 @@ class TestValidate(unittest.TestCase):
                     f"Expected secret error for {snippet!r}, got {errors}",
                 )
 
-        safe_dev = VALID_DEVICE + "\npassword: <from-env>\ntoken: 见本机 ~/.env\nsecret: $MY_SECRET\n"
+        safe_dev = (
+            VALID_DEVICE
+            + "\npassword: <from-env>\n"
+            + "token: 见本机 ~/.env\n"
+            + "token: see local vault\n"
+            + "secret: $MY_SECRET\n"
+            + "api_key: ${API_KEY}\n"
+        )
         with tempfile.TemporaryDirectory() as td:
             base = write_repo(pathlib.Path(td), devices={"studio-hub.md": safe_dev})
             errors, _, _ = validate.validate_repo(base, check_templates=True)
@@ -211,41 +235,66 @@ class TestValidate(unittest.TestCase):
                 errors,
             )
 
-    def test_date_and_boolean_and_app_section_checks(self):
+    def test_dates_booleans_access_mappings_and_app_section_scope(self):
+        # Fractional ISO-8601 verified_at should be accepted.
+        frac_dev = VALID_DEVICE.replace(
+            "verified_at: 2026-03-15T08:00Z",
+            'verified_at: "2026-03-15T08:00:00.123456+00:00"',
+        )
+        with tempfile.TemporaryDirectory() as td:
+            base = write_repo(pathlib.Path(td), devices={"studio-hub.md": frac_dev})
+            errors, _, _ = validate.validate_repo(base)
+            self.assertEqual(errors, [])
+
+        # Invalid timezone offset, bad boolean, bad accepted, H1 termination, malformed fallback.
         bad_dev = (
             VALID_DEVICE
-            .replace("verified_at: 2026-03-15T08:00Z", "verified_at: 2026/03/15")
+            .replace("verified_at: 2026-03-15T08:00Z", 'verified_at: "2026-01-01T12:00+01:99"')
             .replace("sudo_nopass: false", 'sudo_nopass: "false"')
+            .replace("fallback:\n    jump: studio-gw", "fallback: studio-gw")
             .replace("accepted: 2026-03-15", "accepted: 2026-03-15T00:00Z")
-            .replace("## 应用\n\n### home-assistant", "## 应用\n\n## 坑\n\n### home-assistant")
+            .replace("## 应用\n\n### home-assistant", "## 应用\n\n# 另一章\n\n### home-assistant")
         )
         with tempfile.TemporaryDirectory() as td:
             base = write_repo(pathlib.Path(td), devices={"studio-hub.md": bad_dev})
             errors, _, _ = validate.validate_repo(base)
             self.assertTrue(any("verified_at" in e for e in errors), errors)
             self.assertTrue(any("sudo_nopass" in e for e in errors), errors)
+            self.assertTrue(any("access.fallback must be a mapping" in e for e in errors), errors)
             self.assertTrue(any("accepted" in e for e in errors), errors)
             self.assertTrue(any("under '## 应用'" in e for e in errors), errors)
 
+    def test_impossible_yaml_calendar_date_is_caught_cleanly(self):
+        impossible_dev = VALID_DEVICE.replace("verified_at: 2026-03-15T08:00Z", "verified_at: 2026-02-30")
+        with tempfile.TemporaryDirectory() as td:
+            base = write_repo(pathlib.Path(td), devices={"studio-hub.md": impossible_dev})
+            errors, _, _ = validate.validate_repo(base)
+            self.assertTrue(any("YAML parse error" in e for e in errors), errors)
+
 
 class TestCollectAndRemoteFacts(unittest.TestCase):
-    def test_load_devices_isolates_yaml_errors(self):
-        broken = "---\nid: [broken\n---\n"
+    def test_load_devices_isolates_yaml_syntax_and_constructor_errors(self):
+        broken_syntax = "---\nid: [broken\n---\n"
+        broken_date = VALID_DEVICE.replace("studio-hub", "bad-date").replace(
+            "verified_at: 2026-03-15T08:00Z", "verified_at: 2026-02-30"
+        )
         with tempfile.TemporaryDirectory() as td:
             base = write_repo(
                 pathlib.Path(td),
                 devices={
-                    "broken.md": broken,
+                    "broken.md": broken_syntax,
+                    "bad-date.md": broken_date,
                     "studio-hub.md": VALID_DEVICE,
                 },
             )
             devices, errors = collect.load_devices(base)
             self.assertIn("studio-hub", devices)
             self.assertNotIn("broken", devices)
-            self.assertEqual(len(errors), 1)
-            self.assertIn("YAML parse error", errors[0])
+            self.assertNotIn("bad-date", devices)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(all("YAML parse error" in e for e in errors), errors)
 
-    def test_destination_detects_custom_ssh_config_fields(self):
+    def test_destination_detects_custom_ssh_config_including_proxycommand(self):
         cfg = {
             "access": {
                 "user": "ubuntu",
@@ -254,22 +303,22 @@ class TestCollectAndRemoteFacts(unittest.TestCase):
             }
         }
 
-        def fake_runner_custom_port(cmd, **_kwargs):
+        def fake_runner_proxycommand(cmd, **_kwargs):
             host = cmd[-1]
             if host == "studio-hub":
-                out = "hostname studio-hub\nuser ubuntu\nport 2222\nidentityfile ~/.ssh/id_ed25519\nproxyjump none\n"
+                out = "hostname studio-hub\nuser harvest\nport 22\nproxycommand nc -X 5 %h %p\n"
             else:
-                out = f"hostname {host}\nuser harvest\nport 22\nidentityfile ~/.ssh/id_ed25519\nproxyjump none\n"
+                out = f"hostname {host}\nuser harvest\nport 22\nproxycommand none\n"
             return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
 
         self.assertEqual(
-            collect.destination("studio-hub", cfg, runner=fake_runner_custom_port),
+            collect.destination("studio-hub", cfg, runner=fake_runner_proxycommand),
             "studio-hub",
         )
 
         def fake_runner_default(cmd, **_kwargs):
             host = cmd[-1]
-            out = f"hostname {host}\nuser harvest\nport 22\nidentityfile ~/.ssh/id_ed25519\nproxyjump none\n"
+            out = f"hostname {host}\nuser harvest\nport 22\nproxycommand none\n"
             return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
 
         self.assertEqual(
@@ -277,7 +326,7 @@ class TestCollectAndRemoteFacts(unittest.TestCase):
             "ubuntu@100.64.0.10",
         )
 
-    def test_fallback_jump_command_and_auto_retry(self):
+    def test_fallback_jump_network_retry_vs_auth_failure_and_explicit_jump(self):
         cmd = collect.build_ssh_cmd("ubuntu@192.168.1.10", "python3 -", jump="studio-gw")
         self.assertIn("-J", cmd)
         self.assertEqual(cmd[cmd.index("-J") + 1], "studio-gw")
@@ -289,17 +338,37 @@ class TestCollectAndRemoteFacts(unittest.TestCase):
                 "lan": {"ip": "192.168.1.10"},
                 "fallback": {"jump": "studio-gw"},
             },
-            "apps": {"ha": {"ports": [8123, 9090]}},
+            "apps": {"ha": {"ports": [8123, "9090", True, 80.5]}},
         }
-        calls: list[list[str]] = []
 
-        def fake_runner(cmd, **_kwargs):
-            calls.append(cmd)
+        # 1) Auth failure must NOT auto-retry via jump.
+        auth_calls: list[list[str]] = []
+
+        def fake_auth_fail(cmd, **_kwargs):
+            auth_calls.append(cmd)
             if cmd[:2] == ["ssh", "-G"]:
-                host = cmd[-1]
-                return subprocess.CompletedProcess(
-                    cmd, 0, stdout=f"hostname {host}\nuser me\nport 22\n", stderr=""
-                )
+                return subprocess.CompletedProcess(cmd, 0, stdout=f"hostname {cmd[-1]}\n", stderr="")
+            return subprocess.CompletedProcess(
+                cmd, 255, stdout="", stderr="ubuntu@100.64.0.10: Permission denied (publickey)."
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = pathlib.Path(td)
+            _, status = collect.collect_device(
+                "studio-hub", cfg, "print('{}')", out_dir, runner=fake_auth_fail
+            )
+            self.assertEqual(status, "auth_failed")
+            ssh_exec = [c for c in auth_calls if c[:2] != ["ssh", "-G"]]
+            self.assertEqual(len(ssh_exec), 1)
+            self.assertNotIn("-J", ssh_exec[0])
+
+        # 2) Network timeout DOES auto-retry via jump to LAN IP, and ports filter ignores bool/float.
+        net_calls: list[list[str]] = []
+
+        def fake_net_fail_then_ok(cmd, **_kwargs):
+            net_calls.append(cmd)
+            if cmd[:2] == ["ssh", "-G"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout=f"hostname {cmd[-1]}\n", stderr="")
             if "-J" not in cmd:
                 return subprocess.CompletedProcess(cmd, 255, stdout="", stderr="Connection timed out")
             return subprocess.CompletedProcess(cmd, 0, stdout='{"hostname":"studio-hub"}', stderr="")
@@ -307,35 +376,42 @@ class TestCollectAndRemoteFacts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out_dir = pathlib.Path(td)
             _, status = collect.collect_device(
-                "studio-hub", cfg, "print('{}')", out_dir, use_jump=False, runner=fake_runner
+                "studio-hub", cfg, "print('{}')", out_dir, runner=fake_net_fail_then_ok
             )
             self.assertEqual(status, "collected")
             record = json.loads((out_dir / "studio-hub.json").read_text(encoding="utf-8"))
             self.assertEqual(record["used_jump"], "studio-gw")
             self.assertEqual(record["ssh_target"], "ubuntu@192.168.1.10")
-            ssh_exec_calls = [c for c in calls if c[:2] != ["ssh", "-G"]]
-            self.assertEqual(len(ssh_exec_calls), 2)
-            self.assertIn("--ports 8123,9090", ssh_exec_calls[0][-1])
-            self.assertIn("-J", ssh_exec_calls[1])
+            ssh_exec = [c for c in net_calls if c[:2] != ["ssh", "-G"]]
+            self.assertEqual(len(ssh_exec), 2)
+            self.assertIn("--ports 8123,9090", ssh_exec[0][-1])
 
-    def test_posix_sh_fallback_when_python3_missing(self):
-        cfg = {
-            "access": {
-                "user": "root",
-                "lan": {"ip": "192.168.1.1"},
-            }
+        # 3) Explicit --use-jump without configured jump or without LAN IP must fail, not silently reroute.
+        no_jump_cfg = {"access": {"user": "ubuntu", "overlay": {"ip": "100.64.0.10"}}}
+        with tempfile.TemporaryDirectory() as td:
+            _, status = collect.collect_device(
+                "studio-hub", no_jump_cfg, "print('{}')", pathlib.Path(td), use_jump=True
+            )
+            self.assertEqual(status, "collection_error")
+
+        # 4) Malformed access.fallback string is isolated as collection_error, not unhandled AttributeError.
+        bad_fallback_cfg = {
+            "access": {"user": "ubuntu", "lan": {"ip": "192.168.1.10"}, "fallback": "studio-gw"}
         }
+        with tempfile.TemporaryDirectory() as td:
+            _, status = collect.collect_device(
+                "studio-hub", bad_fallback_cfg, "print('{}')", pathlib.Path(td)
+            )
+            self.assertEqual(status, "collection_error")
 
-        def fake_runner(cmd, **_kwargs):
+    def test_posix_sh_fallback_success_and_empty_stdout_rejection(self):
+        cfg = {"access": {"user": "root", "lan": {"ip": "192.168.1.1"}}}
+
+        def fake_ok(cmd, **_kwargs):
             if cmd[:2] == ["ssh", "-G"]:
-                host = cmd[-1]
-                return subprocess.CompletedProcess(
-                    cmd, 0, stdout=f"hostname {host}\nuser me\nport 22\n", stderr=""
-                )
+                return subprocess.CompletedProcess(cmd, 0, stdout=f"hostname {cmd[-1]}\n", stderr="")
             if cmd[-1].startswith("python3"):
-                return subprocess.CompletedProcess(
-                    cmd, 127, stdout="", stderr="ash: python3: not found"
-                )
+                return subprocess.CompletedProcess(cmd, 127, stdout="", stderr="ash: python3: not found")
             return subprocess.CompletedProcess(
                 cmd,
                 0,
@@ -345,21 +421,52 @@ class TestCollectAndRemoteFacts(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             out_dir = pathlib.Path(td)
-            _, status = collect.collect_device(
-                "router-1", cfg, "print('{}')", out_dir, runner=fake_runner
-            )
+            _, status = collect.collect_device("router-1", cfg, "print('{}')", out_dir, runner=fake_ok)
             self.assertEqual(status, "collected_fallback")
             record = json.loads((out_dir / "router-1.json").read_text(encoding="utf-8"))
             self.assertEqual(record["facts"]["probe"], "posix-sh-fallback")
             self.assertEqual(record["facts"]["hostname"], "router-1")
             self.assertEqual(record["facts"]["ethernet_carrier"], {"eth0": "1"})
 
-    def test_remote_facts_ports_and_no_hardcoded_vehicle_ifaces(self):
-        self.assertEqual(remote_facts.parse_ports("8123, 9090, bad, 70000"), [8123, 9090])
-        src = (REPO_ROOT / "scripts" / "remote-facts.py").read_text(encoding="utf-8")
-        self.assertNotIn("phy0-ap0", src)
-        self.assertNotIn("phy1-ap0", src)
-        self.assertNotIn('["eth0", "eth1"]', src)
+        def fake_empty(cmd, **_kwargs):
+            if cmd[:2] == ["ssh", "-G"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout=f"hostname {cmd[-1]}\n", stderr="")
+            if cmd[-1].startswith("python3"):
+                return subprocess.CompletedProcess(cmd, 127, stdout="", stderr="ash: python3: not found")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as td:
+            _, status = collect.collect_device("router-1", cfg, "print('{}')", pathlib.Path(td), runner=fake_empty)
+            self.assertEqual(status, "python3_missing")
+
+    def test_remote_facts_dynamic_interfaces_and_ports(self):
+        self.assertEqual(remote_facts.parse_ports("8123, 9090, bad, 70000, 8123"), [8123, 9090])
+
+        with mock.patch.object(
+            remote_facts.glob, "glob", return_value=["/sys/class/net/lo", "/sys/class/net/eth0", "/sys/class/net/wan"]
+        ), mock.patch.object(
+            remote_facts.os.path, "exists", side_effect=lambda p: p.endswith(("eth0/carrier", "wan/carrier"))
+        ), mock.patch.object(
+            remote_facts, "read", side_effect=lambda p: "1" if "eth0" in p else "0"
+        ):
+            self.assertEqual(remote_facts.collect_ethernet_carrier(), {"eth0": "1", "wan": "0"})
+
+        iw_dev_out = "phy#0\n\tInterface wlan0\n\t\ttype AP\nphy#1\n\tInterface wlan1\n"
+        with mock.patch.object(remote_facts.shutil, "which", return_value="/usr/sbin/iw"), mock.patch.object(
+            remote_facts,
+            "run",
+            side_effect=lambda argv: (
+                {"exit_code": 0, "stdout": iw_dev_out, "stderr": ""}
+                if argv == ["iw", "dev"]
+                else {"exit_code": 0, "stdout": f"dump:{argv[2]}", "stderr": ""}
+            ),
+        ):
+            stations = remote_facts.collect_wifi_stations()
+            self.assertEqual(set(stations.keys()), {"wlan0", "wlan1"})
+            self.assertEqual(stations["wlan0"]["stdout"], "dump:wlan0")
+
+        with mock.patch.object(remote_facts.shutil, "which", return_value=None):
+            self.assertEqual(remote_facts.collect_wifi_stations(), {})
 
 
 if __name__ == "__main__":

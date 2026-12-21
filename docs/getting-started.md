@@ -36,7 +36,7 @@ Agent 会从 `devices/_template.md` 建出 `devices/studio-j40.md`，跑 `script
 
 > 「把 Home Assistant 本地语音中枢装到 `studio-j40` 上，先预检一下磁盘和端口有没有冲突，别直接动。」
 
-Agent 会先查设备文件里的磁盘余量和已有端口，通过 `solution-cli local list` 或 `hub get` 确认 `solution_id` 与 `--preset`，再在维护机跑 `solution-cli deploy <solution_id> --check --preset <preset> --connection '<json>'` 给你看预检结果。等你确认后再装，测通功能后回写 `devices/studio-j40.md` 和 `devices/INDEX.md`。
+Agent 会先查设备文件里的磁盘余量和已有端口，通过 `solution-cli local list` 确认 `solution_id`、用 `solution-cli hub get <solution_id> --section overview --json` 核对 `--preset`，再在维护机跑 `solution-cli deploy <solution_id> --check --preset <preset> --connection '<json>'` 给你看预检结果。等你确认后再装，测通功能后回写 `devices/studio-j40.md` 和 `devices/INDEX.md`。
 
 ### 4. 现场出问题，安全排障
 
