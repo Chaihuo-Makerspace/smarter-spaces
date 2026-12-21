@@ -8,7 +8,7 @@
 npx -y --registry=https://registry.npmjs.org/ @seeed-studio/solution-cli@latest install --agent <your-agent-id> -y
 ```
 
-`<your-agent-id>` 支持 `claude`、`codex`、`antigravity`、`workbuddy`、`codebuddy`。
+`<your-agent-id>` 支持 `claude`、`codex`、`antigravity`、`workbuddy`、`codebuddy`、`doubao`、`hermes` 或 `all`（其他 Agent 可用 `--skills-dir <path>`）。
 
 本机没有 Node.js 时用独立脚本（Linux / macOS）：
 
@@ -36,7 +36,7 @@ Agent 会从 `devices/_template.md` 建出 `devices/studio-j40.md`，跑 `script
 
 > 「把 Home Assistant 本地语音中枢装到 `studio-j40` 上，先预检一下磁盘和端口有没有冲突，别直接动。」
 
-Agent 会先查设备文件里的磁盘余量和已有端口，跑 `solution-cli deploy <id> --check` 给你看预检结果。等你确认后再装，测通功能后回写 `devices/studio-j40.md` 和 `devices/INDEX.md`。
+Agent 会先查设备文件里的磁盘余量和已有端口，通过 `solution-cli local list` 确认 `solution_id`、用 `solution-cli hub get <solution_id> --section overview --json` 核对 `--preset`，再在维护机跑 `solution-cli deploy <solution_id> --check --preset <preset> --connection '<json>'` 给你看预检结果。等你确认后再装，测通功能后回写 `devices/studio-j40.md` 和 `devices/INDEX.md`。
 
 ### 4. 现场出问题，安全排障
 
@@ -72,6 +72,7 @@ uv run scripts/validate.py
 ```text
 .
 ├── AGENTS.md               # 给 AI Agent 的运行规则、solution-cli 路由与安全红线
+├── CLAUDE.md               # Claude Code 薄入口（指向 AGENTS.md，保持单一真源）
 ├── docs/                   # 给人看的实操指南与设计说明
 ├── devices/
 │   ├── AGENTS.md           # 设备卡读取、更新规范与字段定义
